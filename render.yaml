@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: content-broadcasting-system-backend
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        value: change_me_in_render
+      - key: USE_REDIS_CACHE
+        value: "false"

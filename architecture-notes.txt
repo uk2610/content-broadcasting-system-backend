@@ -1,0 +1,75 @@
+Content Broadcasting System - Architecture Notes
+
+1) JWT Authentication Flow
+- User registers via POST /api/auth/register with role teacher or principal.
+- Password is hashed with bcrypt (cost factor 12) before persistence.
+- User logs in via POST /api/auth/login and receives a signed JWT.
+- JWT payload includes id, role, email, and name.
+- Private APIs require Authorization: Bearer <token> header.
+- authenticate middleware verifies token signature and expiry and injects req.user.
+
+2) RBAC Implementation
+- authorize middleware checks req.user.role against allowed roles per route.
+- Teacher-only routes: upload content, submit for review, manage slots/schedules.
+- Principal-only routes: review queue, approve/reject content.
+- Public route: GET /api/content/live/:teacherId is intentionally open and rate-limited.
+
+3) Content Lifecycle
+- New content enters uploaded state.
+- Teacher explicitly moves uploaded -> pending using submit endpoint.
+- Principal transitions pending -> approved or pending -> rejected.
+- Rejected content requires non-empty reason.
+- Only approved content can be added to content_schedule.
+
+4) Scheduling/Rotation Algorithm (Core)
+Input:
+- teacherId from public API.
+- Approved items joined from content_slots + content_schedule + content.
+- DB filter enforces c.start_time <= NOW() and c.end_time >= NOW().
+
+Per subject slot:
+- Fetch ordered sequence list by sequence_order.
+- Resolve effective duration for each item:
+  effectiveDuration = content.rotation_duration_seconds || slot.rotation_duration_seconds || 300
+- Compute total cycle:
+  cycleSeconds = sum(effectiveDuration)
+- Compute deterministic offset by wall-clock time:
+  offset = currentEpochSeconds % cycleSeconds
+- Walk through durations cumulatively until cumulative > offset.
+- The matching item is the active content for that subject.
+
+Properties:
+- Cyclic loop naturally repeats forever because of modulo arithmetic.
+- Deterministic output for same timestamp and same schedule.
+- Supports mixed per-item rotation durations.
+
+5) Edge Case Handling
+- No eligible approved content: returns subjects: [] and "No content available".
+- Approved but not scheduled: excluded from live API (cannot be broadcast).
+- Invalid subject: blocked by validation/service checks.
+- Expired content: filtered out by time window condition.
+- Unauthorized/forbidden: 401/403 via auth and RBAC middleware.
+- File upload failures: multer limits MIME and max file size.
+
+6) Database Design Decisions
+- users stores principals and teachers with enum role.
+- content stores lifecycle status and approval audit (approved_by, approved_at, rejection_reason).
+- content_slots defines per-teacher per-subject rotation defaults.
+- content_schedule maps slot to approved content in explicit order.
+- Normalization avoids data duplication and allows independent schedule updates.
+- Indexes are added for review queue, live content joins, and token-time filters.
+
+7) Middleware Usage
+- helmet, cors, morgan for baseline security and observability.
+- default API rate limiter globally.
+- stricter limiter for live public endpoint.
+- express-validator for request-level validation.
+- centralized error handler for consistent failure payloads.
+
+8) Scalability Improvements
+- Redis caching (implemented, toggle USE_REDIS_CACHE=true) with short TTL for live endpoint.
+- Queue-based async media processing can be added (BullMQ/RabbitMQ).
+- S3 object storage can replace local uploads for horizontal scaling.
+- CDN in front of /uploads content for lower latency.
+- DB read replicas for high-volume read traffic on live endpoint.
+- Add background pre-computation for active content windows to reduce hot-path DB joins.
